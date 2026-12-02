@@ -73,6 +73,11 @@
   .rate-badge.cap{ background:#ecfdf5; border-color:#bbf7d0; color:#065f46; }
 
   #activeCatCounts{white-space:normal; line-height:1.35;}
+  #lowestRateList.is-scrollable {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    grid-auto-rows: max-content;
+  }
 
     canvas { width: 100% !important; }
 </style>
@@ -454,6 +459,7 @@
           <select id="lowestRateMode" class="select" style="max-width: 18rem;">
             <option value="human_high">最高人時達成率（前六）</option>
             <option value="human">最低人時達成率（前六）</option>
+            <option value="human_at_most_85">人時達成率 ≤ 85%（高→低）</option>
             <option value="cap">最低產能達成率（前六）</option>
             <option value="drop">生產量下滑數（高→低）</option>
           
@@ -6511,10 +6517,11 @@ function refreshLowestRateModeOptions(){
   const current = sel.value || (String(state.temp) === "4" ? "human" : "drop_qty");
   const opts = [];
 
-  // 4°C：保留達成率兩種排序
+  // 4°C：達成率排序
   if(String(state.temp) === "4"){
     opts.push(["human_high","最高人時達成率（前六）"]);
     opts.push(["human","最低人時達成率（前六）"]);
+    opts.push(["human_at_most_85","人時達成率 ≤ 85%（高→低）"]);
     opts.push(["cap","最低產能達成率（前六）"]);
   }
 
@@ -6682,7 +6689,7 @@ function markChartsDirty(){
 }
 
 /* =========================
-   Lowest-rate Items (Top 6 Lowest)
+   KPI ranking
 ========================= */
 
 function _safeNum(v){
@@ -6691,7 +6698,7 @@ function _safeNum(v){
 }
 
 function _lowestRateAgg(mode, pairFilter, catFilter){
-  // mode: "human" | "human_high" | "cap"
+  // mode: "human" | "human_high" | "human_at_most_85" | "cap"
   const mmddSet = getDateSetInSelection();
   const _daysCount = Math.max(1, (mmddSet && mmddSet.size) ? mmddSet.size : 0);
 
@@ -6780,6 +6787,11 @@ if(pairFilter === "two"){
     out = out.filter(x=> cleanText(x.cat||"") === ck);
   }
 
+  if(mode === "human_at_most_85"){
+    // 容許加總與平均造成的浮點誤差，保留剛好 85% 的品項。
+    return out.filter(it => it.avgAch <= 0.85 + 1e-12)
+      .sort((a,b) => b.avgAch - a.avgAch);
+  }
   if(mode === "human_high"){
     out.sort((a,b)=>b.avgAch - a.avgAch);
   }else{
@@ -7250,6 +7262,8 @@ function _metricRiseAgg(metric, pairFilter, catFilter){
   out.sort((a,b)=> (b.riseVal - a.riseVal) || (b.avgQtyDay - a.avgQtyDay));
   return out.slice(0, 6);
 }
+let lowestRateScrollObserver;
+
 function renderLowestRatePanel(){
   const sel = $("lowestRateMode");
   const box = $("lowestRateList");
@@ -7268,6 +7282,7 @@ function renderLowestRatePanel(){
   const isDropMode = mode.startsWith("drop_") || mode === "drop";
   const isRiseMode = mode.startsWith("rise_");
   const isDiffMode = isDropMode || isRiseMode;
+  const isAtMost85Mode = mode === "human_at_most_85";
 
   if(isDiffMode){
     const metric =
@@ -7278,9 +7293,16 @@ function renderLowestRatePanel(){
     empty.textContent = "目前範圍內未取得可比較的上一期資料。";
   }else{
     list = _lowestRateAgg(mode, pair, catFilter);
-    empty.textContent = "目前範圍內未取得達成率資料。";
+    empty.textContent = isAtMost85Mode
+      ? "目前範圍內沒有人時達成率低於或等於 85% 的商品。"
+      : "目前範圍內未取得達成率資料。";
   }
 
+  lowestRateScrollObserver?.disconnect();
+  const isScrollable = isAtMost85Mode && list.length > 6;
+  box.classList.toggle("is-scrollable", isScrollable);
+  box.style.maxHeight = "";
+  box.scrollTop = 0;
   box.innerHTML = "";
   if(!list.length){
     empty.classList.remove("hidden");
@@ -7290,6 +7312,7 @@ function renderLowestRatePanel(){
 
   const labelMap = {
     human_high: "人時達成率",
+    human_at_most_85: "人時達成率",
     human: "人時達成率",
     cap: "產能達成率",
     drop: "生產量下滑數",
@@ -7306,6 +7329,7 @@ function renderLowestRatePanel(){
     const it = list[i];
     const btn = document.createElement("button");
     const _isTop6 = i < 6;
+    const rankText = isAtMost85Mode ? `第 ${i + 1} 名` : "前六名";
     const _titleCls = _isTop6 ? "text-red-700" : "text-slate-900";
     const _metricCls = _isTop6 ? "text-red-600" : "text-slate-900";
 
@@ -7382,7 +7406,7 @@ function renderLowestRatePanel(){
         </div>
 
         <div class="shrink-0 text-right">
-          <div class="text-xs font-bold text-slate-500">前六名</div>
+          <div class="text-xs font-bold text-slate-500">${rankText}</div>
           <div class="mono text-3xl font-black ${_metricCls}">${metricText}</div>
           <div class="mt-2 inline-block text-left">
             <div class="text-[11px] font-extrabold text-slate-500 mb-1">材料率 / 毛利率 / 廠價</div>
@@ -7403,6 +7427,18 @@ function renderLowestRatePanel(){
     });
 
     box.appendChild(btn);
+  }
+
+  if(isScrollable){
+    const firstSix = Array.from(box.children).slice(0, 6);
+    const updateScrollHeight = () => {
+      const top = firstSix[0].getBoundingClientRect().top;
+      const bottom = firstSix[5].getBoundingClientRect().bottom;
+      box.style.maxHeight = `${bottom - top}px`;
+    };
+    updateScrollHeight();
+    lowestRateScrollObserver = new ResizeObserver(updateScrollHeight);
+    firstSix.forEach(card => lowestRateScrollObserver.observe(card));
   }
 }
 
