@@ -437,8 +437,8 @@
   <!-- 各品項KPI排序（當前範圍） -->
   <div class="card mt-6">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="h2">各品項KPI排序（當前範圍）</div>
-      <div class="flex items-center gap-4">
+      <div class="h2 shrink-0">各品項KPI排序（當前範圍）</div>
+      <div class="flex flex-wrap items-center gap-3">
         <div class="flex items-center gap-2">
           <div class="text-slate-500 text-sm font-bold whitespace-nowrap shrink-0 leading-none">配別</div>
           <select id="pairFilter" class="select" style="max-width: 10rem;">
@@ -455,14 +455,20 @@
           </select>
         </div>
         <div class="flex items-center gap-2">
-          <div class="text-slate-500 text-sm font-bold whitespace-nowrap shrink-0 leading-none">排序依據</div>
+          <label for="lowestRateMode" class="text-slate-500 text-sm font-bold whitespace-nowrap shrink-0 leading-none">首要依據</label>
           <select id="lowestRateMode" class="select" style="max-width: 18rem;">
             <option value="human_high">最高人時達成率（前六）</option>
             <option value="human">最低人時達成率（前六）</option>
             <option value="human_at_most_85">人時達成率 ≤ 85%（高→低）</option>
             <option value="cap">最低產能達成率（前六）</option>
-            <option value="drop">生產量下滑數（高→低）</option>
-          
+            <option value="drop_qty">生產量下滑數（高→低）</option>
+            <option value="weekday_eff_spread">人時星期別差異大小（高→低）</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <label for="secondaryRateMode" class="text-slate-500 text-sm font-bold whitespace-nowrap shrink-0 leading-none">次要依據</label>
+          <select id="secondaryRateMode" class="select" style="max-width: 18rem;">
+            <option value="">不指定</option>
           </select>
         </div>
       </div>
@@ -6247,29 +6253,23 @@ function renderPrevProductTable(rows, rangeText){
   }
 }
 
-function renderWeekdayEfficiencyAnalysis(rows){
-  const overallEl = $("prodWeekdayEffOverall");
-  const summaryEl = $("prodWeekdayEffSummary");
-  const chartEl = $("prodWeekdayEffChart");
-  if(!overallEl || !summaryEl || !chartEl) return;
-  summaryEl.classList.remove("text-rose-700","border-rose-200","bg-rose-50");
-  summaryEl.classList.add("text-slate-700","border-slate-200","bg-white");
+const WEEKDAY_NAMES = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+const WEEKDAY_MIN_PRODUCTION_DAYS = 3;
 
-  const weekdayNames = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
-  const daily = new Map();
-  for(const item of (rows || [])){
-    const rec = item && item.rec;
-    if(!rec) continue;
-    const value = toNumber(rec.eff);
-    if(!Number.isFinite(value)) continue;
-    const key = String(rec.mmdd || "");
-    if(!daily.has(key)) daily.set(key, {sum:0, count:0, date:dateKeyToDateObj(key)});
-    const day = daily.get(key);
-    day.sum += value;
-    day.count += 1;
+function addDailyEfficiency(daily, dateKey, value){
+  if(!Number.isFinite(value)) return;
+  if(!daily.has(dateKey)){
+    const date = dateKeyToDateObj(dateKey);
+    if(!date) return;
+    daily.set(dateKey, {sum:0, count:0, date});
   }
+  const day = daily.get(dateKey);
+  day.sum += value;
+  day.count += 1;
+}
 
-  const byWeekday = weekdayNames.map(name => ({name, sum:0, days:0, avg:null}));
+function summarizeWeekdayEfficiency(daily){
+  const byWeekday = WEEKDAY_NAMES.map(name => ({name, sum:0, days:0, avg:null}));
   let allDaysSum = 0;
   let allDaysCount = 0;
   for(const day of daily.values()){
@@ -6285,6 +6285,27 @@ function renderWeekdayEfficiencyAnalysis(rows){
     if(wk.days) wk.avg = wk.sum / wk.days;
   }
 
+  return {byWeekday, allDaysSum, allDaysCount};
+}
+
+function hasEnoughWeekdaySamples(weekday){
+  return weekday.days >= WEEKDAY_MIN_PRODUCTION_DAYS && Number.isFinite(weekday.avg);
+}
+
+function renderWeekdayEfficiencyAnalysis(rows){
+  const overallEl = $("prodWeekdayEffOverall");
+  const summaryEl = $("prodWeekdayEffSummary");
+  const chartEl = $("prodWeekdayEffChart");
+  if(!overallEl || !summaryEl || !chartEl) return;
+  summaryEl.classList.remove("text-rose-700","border-rose-200","bg-rose-50");
+  summaryEl.classList.add("text-slate-700","border-slate-200","bg-white");
+
+  const daily = new Map();
+  for(const {rec} of rows){
+    addDailyEfficiency(daily, rec.mmdd, toNumber(rec.eff));
+  }
+  const {byWeekday, allDaysSum, allDaysCount} = summarizeWeekdayEfficiency(daily);
+
   if(!allDaysCount){
     overallEl.textContent = "整體日均：—";
     summaryEl.textContent = "目前期間沒有可用的人時性資料。";
@@ -6294,7 +6315,7 @@ function renderWeekdayEfficiencyAnalysis(rows){
 
   const overall = allDaysSum / allDaysCount;
   overallEl.textContent = `整體日均：${fmtDec(overall,2)}（${allDaysCount} 個生產日）`;
-  const eligible = byWeekday.filter(wk => wk.days >= 3 && Number.isFinite(wk.avg));
+  const eligible = byWeekday.filter(hasEnoughWeekdaySamples);
   const lowest = eligible.slice().sort((a,b)=>a.avg-b.avg)[0];
   if(!eligible.length){
     summaryEl.textContent = "各星期的生產天數尚不足 3 天，先累積更多資料再判斷是否固定偏低。";
@@ -6315,7 +6336,7 @@ function renderWeekdayEfficiencyAnalysis(rows){
   chartEl.innerHTML = byWeekday.map(wk => {
     const pct = Number.isFinite(wk.avg) && maxAvg > 0 ? Math.max(0, Math.min(100, wk.avg / maxAvg * 100)) : 0;
     const deltaPct = Number.isFinite(wk.avg) && overall ? ((wk.avg - overall) / Math.abs(overall)) * 100 : null;
-    const sufficient = wk.days >= 3;
+    const sufficient = hasEnoughWeekdaySamples(wk);
     const below = sufficient && Number.isFinite(deltaPct) && deltaPct < -0.05;
     const fill = below ? "bg-rose-500" : "bg-blue-500";
     const deltaText = deltaPct === null ? "—" : `${deltaPct > 0 ? "+" : ""}${deltaPct.toFixed(1)}%`;
@@ -6510,11 +6531,7 @@ function buildProdIndex(){
   hideProdSuggest();
 }
 
-function refreshLowestRateModeOptions(){
-  const sel = $("lowestRateMode");
-  if(!sel) return;
-
-  const current = sel.value || (String(state.temp) === "4" ? "human" : "drop_qty");
+function getKpiRankingOptions(){
   const opts = [];
 
   // 4°C：達成率排序
@@ -6534,17 +6551,27 @@ function refreshLowestRateModeOptions(){
   opts.push(["rise_qty","生產量上升數（高→低）"]);
   opts.push(["rise_cap","產能上升數（高→低）"]);
   opts.push(["rise_eff","人時性上升數(平均)（高→低）"]);
+  opts.push(["weekday_eff_spread","人時星期別差異大小（高→低）"]);
+  return opts;
+}
 
-  sel.innerHTML = "";
-  for(const [v,t] of opts){
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    sel.appendChild(o);
-  }
+function setKpiRankingOptions(select, options, fallback){
+  if(!select) return;
+  const current = select.value;
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  select.value = options.some(([value]) => value === current) ? current : fallback;
+}
 
-  const allowed = new Set(opts.map(x=>x[0]));
-  sel.value = allowed.has(current) ? current : opts[0][0];
+function refreshSecondaryRateModeOptions(options = getKpiRankingOptions()){
+  const primaryMode = $("lowestRateMode").value;
+  setKpiRankingOptions($("secondaryRateMode"),
+    [["","不指定"], ...options.filter(([value]) => value !== primaryMode)], "");
+}
+
+function refreshLowestRateModeOptions(){
+  const opts = getKpiRankingOptions();
+  setKpiRankingOptions($("lowestRateMode"), opts, opts[0][0]);
+  refreshSecondaryRateModeOptions(opts);
 }
 
 
@@ -6697,8 +6724,8 @@ function _safeNum(v){
   return Number.isFinite(n) ? n : NaN;
 }
 
-function _lowestRateAgg(mode, pairFilter, catFilter){
-  // mode: "human" | "human_high" | "human_at_most_85" | "cap"
+function _lowestRateAgg(mode, pairFilter, catFilter, limit = 6){
+  const byWeekday = mode === "weekday_eff_spread";
   const mmddSet = getDateSetInSelection();
   const _daysCount = Math.max(1, (mmddSet && mmddSet.size) ? mmddSet.size : 0);
 
@@ -6706,7 +6733,8 @@ function _lowestRateAgg(mode, pairFilter, catFilter){
   // { lineKey, catKey, prodKey, line, cat, prod, achSum, achCnt, qtySum, qtyCnt, peopleSum, peopleCnt, effSum, effCnt, capSum, capCnt }
   const map = new Map();
 
-  for(const rec of state.records.values()){
+  const records = byWeekday ? _iterKpiDetailRecords() : state.records.values();
+  for(const rec of records){
     if(rec.temp !== state.temp) continue;
     if(!mmddSet.has(rec.mmdd)) continue;
 
@@ -6715,19 +6743,15 @@ function _lowestRateAgg(mode, pairFilter, catFilter){
     const prodKey = cleanKey(rec.product);
 
     if(!lineKey || !catKey || !prodKey) continue;
+    if(_isSummaryRowProdName(rec.product)) continue;
     if(pairFilter === "new" && !isNewProductInCurrentSelection(rec.product)) continue;
-// 配別篩選：以品名前二字是否為「二配」判定
-if(pairFilter === "two"){
-  if(!isTwoPei(rec.product)) continue;
-}else if(pairFilter === "nonTwo"){
-  if(isTwoPei(rec.product)) continue;
-}
-
+    if(pairFilter === "two" && !isTwoPei(rec.product)) continue;
+    if(pairFilter === "nonTwo" && isTwoPei(rec.product)) continue;
 
     const key = `${lineKey}||${catKey}||${prodKey}`;
 
     const ach = (mode === "cap") ? _safeNum(rec.capAch) : _safeNum(rec.humanAch);
-    if(!Number.isFinite(ach)) continue; // 沒有達成率就不納入排名
+    if(!byWeekday && !Number.isFinite(ach)) continue;
 
     if(!map.has(key)){
       map.set(key, {
@@ -6737,6 +6761,7 @@ if(pairFilter === "two"){
         prod: cleanText(rec.product),
 
         achSum: 0, achCnt: 0,
+        dailyEff: byWeekday ? new Map() : null,
 
         qtySum: 0, qtyCnt: 0,
         peopleSum: 0, peopleCnt: 0,
@@ -6747,8 +6772,10 @@ if(pairFilter === "two"){
 
     const it = map.get(key);
 
-    it.achSum += ach;
-    it.achCnt += 1;
+    if(Number.isFinite(ach)){
+      it.achSum += ach;
+      it.achCnt += 1;
+    }
 
     const q = _safeNum(rec.qty);
     if(Number.isFinite(q)){ it.qtySum += q; it.qtyCnt += 1; }
@@ -6757,15 +6784,26 @@ if(pairFilter === "two"){
     if(Number.isFinite(p)){ it.peopleSum += p; it.peopleCnt += 1; }
 
     const e = _safeNum(rec.eff);
-    if(Number.isFinite(e)){ it.effSum += e; it.effCnt += 1; }
+    if(Number.isFinite(e)){
+      it.effSum += e;
+      it.effCnt += 1;
+      if(byWeekday) addDailyEfficiency(it.dailyEff, rec.mmdd, e);
+    }
 
     const c = _safeNum(rec.cap);
     if(Number.isFinite(c)){ it.capSum += c; it.capCnt += 1; }
   }
 
   let out = [];
-  for(const it of map.values()){
-    if(it.achCnt <= 0) continue;
+  for(const {dailyEff, ...it} of map.values()){
+    let weekdayHigh, weekdayLow;
+    if(byWeekday){
+      const eligible = summarizeWeekdayEfficiency(dailyEff).byWeekday
+        .filter(hasEnoughWeekdaySamples).sort((a,b) => a.avg - b.avg);
+      if(eligible.length < 2) continue;
+      weekdayLow = eligible[0];
+      weekdayHigh = eligible[eligible.length - 1];
+    }
     const li = getLaunchDateInfoForProd(it.prod);
     const launchStr = (li.str||"");
     const launchDays = _calcLaunchDays(li.date);
@@ -6773,6 +6811,9 @@ if(pairFilter === "two"){
       ...it,
       launchStr,
       launchDays,
+      weekdayHigh,
+      weekdayLow,
+      weekdaySpread: byWeekday ? weekdayHigh.avg - weekdayLow.avg : undefined,
       avgAch: it.achSum / it.achCnt,
       avgPeople: (it.peopleCnt>0) ? (it.peopleSum / it.peopleCnt) : NaN,
       avgEff: (it.effCnt>0) ? (it.effSum / it.effCnt) : NaN,
@@ -6787,6 +6828,9 @@ if(pairFilter === "two"){
     out = out.filter(x=> cleanText(x.cat||"") === ck);
   }
 
+  if(byWeekday){
+    return out.sort((a,b) => b.weekdaySpread - a.weekdaySpread);
+  }
   if(mode === "human_at_most_85"){
     // 容許加總與平均造成的浮點誤差，保留剛好 85% 的品項。
     return out.filter(it => it.avgAch <= 0.85 + 1e-12)
@@ -6797,7 +6841,7 @@ if(pairFilter === "two"){
   }else{
     out.sort((a,b)=>a.avgAch - b.avgAch);
   }
-  return out.slice(0, 6);
+  return out.slice(0, limit);
 }
 
 /* ===== 生產量下滑數（高→低）：依視圖與上一期比較（平均以「有資料天數」為分母） ===== */
@@ -6903,7 +6947,7 @@ function _iterKpiDetailRecords(){
 }
 
 // mode=drop：回傳下滑數最高的前 6 名（drop = prevAvgQtyDay - curAvgQtyDay, 僅列 drop>0）
-function _metricDropAgg(metric, pairFilter, catFilter){
+function _metricDropAgg(metric, pairFilter, catFilter, limit = 6){
   // metric: "qty" | "cap" | "eff"
   const curSet = getDateSetInSelection();
   const prevSet = _getPrevMmddSetForDrop();
@@ -7077,7 +7121,7 @@ function _metricDropAgg(metric, pairFilter, catFilter){
   }
 
   out.sort((a,b)=> (b.dropVal - a.dropVal) || (b.avgQtyDay - a.avgQtyDay));
-  return out.slice(0, 6);
+  return out.slice(0, limit);
 }
 
 function _prodDropAgg(pairFilter){
@@ -7088,7 +7132,7 @@ function _prodDropAgg(pairFilter){
 
 
 
-function _metricRiseAgg(metric, pairFilter, catFilter){
+function _metricRiseAgg(metric, pairFilter, catFilter, limit = 6){
   // metric: "qty" | "cap" | "eff"
   const curSet = getDateSetInSelection();
   const prevSet = _getPrevMmddSetForDrop(); // 與下滑數相同：依視圖取上一期
@@ -7260,9 +7304,82 @@ function _metricRiseAgg(metric, pairFilter, catFilter){
   }
 
   out.sort((a,b)=> (b.riseVal - a.riseVal) || (b.avgQtyDay - a.avgQtyDay));
-  return out.slice(0, 6);
+  return out.slice(0, limit);
 }
 let lowestRateScrollObserver;
+
+const KPI_RANKING_LABELS = {
+  human_high: "人時達成率",
+  human_at_most_85: "人時達成率",
+  human: "人時達成率",
+  cap: "產能達成率",
+  drop_qty: "生產量下滑數",
+  drop_cap: "產能下滑數",
+  drop_eff: "人時性下滑數(平均)",
+  rise_qty: "生產量上升數",
+  rise_cap: "產能上升數",
+  rise_eff: "人時性上升數(平均)",
+  weekday_eff_spread: "人時星期別差異大小"
+};
+
+function isKpiPeriodChange(mode){
+  return mode.startsWith("drop_") || mode.startsWith("rise_");
+}
+
+function kpiRankingLimit(mode){
+  return mode === "human_at_most_85" || mode === "weekday_eff_spread" ? Infinity : 6;
+}
+
+function getKpiRanking(mode, pair, category, limit = kpiRankingLimit(mode)){
+  if(!isKpiPeriodChange(mode)) return _lowestRateAgg(mode, pair, category, limit);
+  const [direction, metric] = mode.split("_");
+  const aggregate = direction === "rise" ? _metricRiseAgg : _metricDropAgg;
+  return aggregate(metric, pair, category, limit);
+}
+
+function applySecondaryKpiRanking(primary, secondary, primaryMode, secondaryMode){
+  // 期間增減以品名跨線別彙總，其他指標以同線別、品群、品名比對。
+  const matchByProduct = isKpiPeriodChange(primaryMode) || isKpiPeriodChange(secondaryMode);
+  const keyOf = item => matchByProduct
+    ? item.prodKey
+    : JSON.stringify([item.lineKey, item.catKey, item.prodKey]);
+
+  const ranks = new Map();
+  secondary.forEach((item, rank) => {
+    const key = keyOf(item);
+    if(!ranks.has(key)) ranks.set(key, {item, rank});
+  });
+
+  return primary.flatMap(item => {
+    const match = ranks.get(keyOf(item));
+    return match ? [{...item, secondaryItem: match.item, secondaryRank: match.rank}] : [];
+  }).sort((a,b) => a.secondaryRank - b.secondaryRank)
+    .slice(0, kpiRankingLimit(secondaryMode));
+}
+
+function describeKpiRanking(mode, item){
+  if(mode === "weekday_eff_spread"){
+    const {weekdayHigh: high, weekdayLow: low} = item;
+    return {
+      value: fmtDec(item.weekdaySpread, 2),
+      detailLabel: "最高／最低星期",
+      detail: `${high.name} ${fmtDec(high.avg, 2)}（${high.days}天）／${low.name} ${fmtDec(low.avg, 2)}（${low.days}天）`
+    };
+  }
+  if(isKpiPeriodChange(mode)){
+    const format = item.metric === "qty" ? fmtInt : fmtDec;
+    return {
+      value: format(mode.startsWith("rise_") ? item.riseVal : item.dropVal),
+      detailLabel: "前→現",
+      detail: `${format(item.prevVal)} → ${format(item.curVal)}`
+    };
+  }
+  return {
+    value: fmtPct(item.avgAch),
+    detailLabel: mode === "cap" ? "產能" : "人時性",
+    detail: fmtDec(mode === "cap" ? item.avgCap : item.avgEff, 2)
+  };
+}
 
 function renderLowestRatePanel(){
   const sel = $("lowestRateMode");
@@ -7270,36 +7387,28 @@ function renderLowestRatePanel(){
   const empty = $("lowestRateEmpty");
   if(!sel || !box || !empty) return;
 
-  const pf = $("pairFilter");
-  const pair = (pf && pf.value) ? pf.value : "all";
-
-  const gf = $("kpiGroupFilter");
-  const catFilter = (gf && gf.value) ? gf.value : "all";
-
-  const mode = sel.value || (String(state.temp) === "4" ? "human" : "drop_qty");
-
-  let list = [];
-  const isDropMode = mode.startsWith("drop_") || mode === "drop";
-  const isRiseMode = mode.startsWith("rise_");
-  const isDiffMode = isDropMode || isRiseMode;
-  const isAtMost85Mode = mode === "human_at_most_85";
-
-  if(isDiffMode){
-    const metric =
-      (mode === "drop_cap" || mode === "rise_cap") ? "cap" :
-      (mode === "drop_eff" || mode === "rise_eff") ? "eff" :
-      "qty";
-    list = isRiseMode ? _metricRiseAgg(metric, pair, catFilter) : _metricDropAgg(metric, pair, catFilter);
-    empty.textContent = "目前範圍內未取得可比較的上一期資料。";
-  }else{
-    list = _lowestRateAgg(mode, pair, catFilter);
-    empty.textContent = isAtMost85Mode
-      ? "目前範圍內沒有人時達成率低於或等於 85% 的商品。"
-      : "目前範圍內未取得達成率資料。";
+  const pair = $("pairFilter")?.value || "all";
+  const category = $("kpiGroupFilter")?.value || "all";
+  const mode = sel.value || getKpiRankingOptions()[0][0];
+  const secondaryMode = $("secondaryRateMode")?.value || "";
+  const isDiffMode = isKpiPeriodChange(mode);
+  let list = getKpiRanking(mode, pair, category);
+  if(secondaryMode && list.length){
+    const secondary = getKpiRanking(secondaryMode, pair, category, Infinity);
+    list = applySecondaryKpiRanking(list, secondary, mode, secondaryMode);
   }
 
+  const messages = {
+    human_at_most_85: "目前範圍內沒有人時達成率低於或等於 85% 的商品。",
+    weekday_eff_spread: "目前沒有商品在至少兩個不同星期別各累積 3 個有效生產日。"
+  };
+  empty.textContent = secondaryMode ? "目前範圍內沒有同時符合首要與次要依據的商品。"
+    : messages[mode] || (isDiffMode
+      ? "目前範圍內沒有符合條件的前期比較資料。"
+      : "目前範圍內未取得達成率資料。");
+
   lowestRateScrollObserver?.disconnect();
-  const isScrollable = isAtMost85Mode && list.length > 6;
+  const isScrollable = list.length > 6;
   box.classList.toggle("is-scrollable", isScrollable);
   box.style.maxHeight = "";
   box.scrollTop = 0;
@@ -7310,26 +7419,13 @@ function renderLowestRatePanel(){
   }
   empty.classList.add("hidden");
 
-  const labelMap = {
-    human_high: "人時達成率",
-    human_at_most_85: "人時達成率",
-    human: "人時達成率",
-    cap: "產能達成率",
-    drop: "生產量下滑數",
-    drop_qty: "生產量下滑數",
-    drop_cap: "產能下滑數",
-    drop_eff: "人時性下滑數(平均)",
-    rise_qty: "生產量上升數",
-    rise_cap: "產能上升數",
-    rise_eff: "人時性上升數(平均)"
-  };
-  const label = labelMap[mode] || "—";
+  const label = KPI_RANKING_LABELS[mode];
 
   for(let i=0;i<list.length;i++){
     const it = list[i];
     const btn = document.createElement("button");
     const _isTop6 = i < 6;
-    const rankText = isAtMost85Mode ? `第 ${i + 1} 名` : "前六名";
+    const rankText = `第 ${i + 1} 名`;
     const _titleCls = _isTop6 ? "text-red-700" : "text-slate-900";
     const _metricCls = _isTop6 ? "text-red-600" : "text-slate-900";
 
@@ -7351,25 +7447,10 @@ function renderLowestRatePanel(){
     const __costCards = fmtCostCards(__costObj, true);
 
 
-    // right metric
-    let metricText = "—";
-    let detailLabel = "—";
-    let detailValue = "—";
-    if(isDiffMode){
-      detailLabel = "前→現";
-      const diffVal = isRiseMode ? it.riseVal : it.dropVal;
-      if(it.metric === "qty"){
-        metricText = fmtInt(diffVal);
-        detailValue = `${fmtInt(it.prevVal)} → ${fmtInt(it.curVal)}`;
-      }else{
-        metricText = fmtDec(diffVal, 2);
-        detailValue = `${fmtDec(it.prevVal, 2)} → ${fmtDec(it.curVal, 2)}`;
-      }
-    }else{
-      metricText = fmtPct(it.avgAch);
-      detailLabel = (mode === "cap") ? "產能" : "人時性";
-      detailValue = (mode === "cap") ? fmtDec(it.avgCap,2) : fmtDec(it.avgEff,2);
-    }
+    const primary = describeKpiRanking(mode, it);
+    const secondary = secondaryMode ? describeKpiRanking(secondaryMode, it.secondaryItem) : null;
+    const secondaryLine = secondary && isDiffMode && !isKpiPeriodChange(secondaryMode)
+      ? `（${escapeHtml(it.secondaryItem.line)}）` : "";
 
     btn.innerHTML = `
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 items-start">
@@ -7399,15 +7480,19 @@ function renderLowestRatePanel(){
               <div class="mono text-base font-black text-slate-900">${avgQtyDayText}</div>
             </div>
             <div class="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <div class="text-[11px] font-bold text-slate-500">${detailLabel}</div>
-              <div class="mono text-base font-black text-slate-900">${detailValue}</div>
+              <div class="text-[11px] font-bold text-slate-500">${primary.detailLabel}</div>
+              <div class="mono text-base font-black text-slate-900">${primary.detail}</div>
             </div>
           </div>
         </div>
 
         <div class="shrink-0 text-right">
           <div class="text-xs font-bold text-slate-500">${rankText}</div>
-          <div class="mono text-3xl font-black ${_metricCls}">${metricText}</div>
+          <div class="mono text-3xl font-black ${_metricCls}">${primary.value}</div>
+          ${secondary ? `<div class="mt-2 text-sm font-bold text-slate-700">
+            次要依據｜${KPI_RANKING_LABELS[secondaryMode]}${secondaryLine} <span class="mono">${secondary.value}</span>
+            <div class="text-xs font-normal text-slate-500">${secondary.detail}</div>
+          </div>` : ""}
           <div class="mt-2 inline-block text-left">
             <div class="text-[11px] font-extrabold text-slate-500 mb-1">材料率 / 毛利率 / 廠價</div>
             <div class="w-[240px]">${__costCards}</div>
@@ -7442,25 +7527,13 @@ function renderLowestRatePanel(){
   }
 }
 
-// hook select change
 document.addEventListener("DOMContentLoaded", ()=>{
-  const sel = $("lowestRateMode");
-  if(sel){
-    sel.addEventListener("change", ()=> {
-      renderLowestRatePanel();
-    });
-  }
-  const pf = $("pairFilter");
-  if(pf){
-    pf.addEventListener("change", ()=> {
-      renderLowestRatePanel();
-    });
-  }
-  const gf = $("kpiGroupFilter");
-  if(gf){
-    gf.addEventListener("change", ()=> {
-      renderLowestRatePanel();
-    });
+  $("lowestRateMode")?.addEventListener("change", ()=>{
+    refreshSecondaryRateModeOptions();
+    renderLowestRatePanel();
+  });
+  for(const id of ["secondaryRateMode", "pairFilter", "kpiGroupFilter"]){
+    $(id)?.addEventListener("change", renderLowestRatePanel);
   }
 });
 
