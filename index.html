@@ -79,6 +79,35 @@
     grid-auto-rows: max-content;
   }
 
+  #prodDetails [data-weekday="0"] { --weekday-accent: #be185d; --weekday-tint: #fce7f3; }
+  #prodDetails [data-weekday="1"] { --weekday-accent: #1d4ed8; --weekday-tint: #dbeafe; }
+  #prodDetails [data-weekday="2"] { --weekday-accent: #15803d; --weekday-tint: #dcfce7; }
+  #prodDetails [data-weekday="3"] { --weekday-accent: #7e22ce; --weekday-tint: #f3e8ff; }
+  #prodDetails [data-weekday="4"] { --weekday-accent: #b45309; --weekday-tint: #fef3c7; }
+  #prodDetails [data-weekday="5"] { --weekday-accent: #0f766e; --weekday-tint: #ccfbf1; }
+  #prodDetails [data-weekday="6"] { --weekday-accent: #c2410c; --weekday-tint: #ffedd5; }
+  .weekday-color-dot {
+    display: inline-block;
+    width: .65rem;
+    height: .65rem;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--weekday-accent);
+  }
+  .weekday-card:enabled { cursor: pointer; }
+  .weekday-card:enabled:hover { border-color: var(--weekday-accent); }
+  .weekday-card:focus-visible { outline: 2px solid var(--weekday-accent); outline-offset: 2px; }
+  .weekday-card:disabled .weekday-color-dot { opacity: .35; }
+  #prodDetails .weekday-card[aria-pressed="true"] {
+    border-color: var(--weekday-accent);
+    background: var(--weekday-tint);
+  }
+  #prodTableBody .is-weekday-highlighted > td { background: var(--weekday-tint); }
+  #prodTableBody .is-weekday-highlighted > td:first-child {
+    box-shadow: inset 3px 0 var(--weekday-accent);
+    font-weight: 700;
+  }
+
     canvas { width: 100% !important; }
 </style>
 </head>
@@ -742,7 +771,8 @@
                 <div id="prodWeekdayEffOverall" class="text-sm font-bold text-slate-600">整體日均：—</div>
               </div>
               <div id="prodWeekdayEffSummary" class="mt-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-700">尚無分析資料</div>
-              <div id="prodWeekdayEffChart" class="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-6 gap-y-3"></div>
+              <p id="prodWeekdayHighlightHint" class="mt-3 text-xs text-slate-600">點選星期卡片可用顏色標示上方日別明細。可複選，再點一次可取消。</p>
+              <div id="prodWeekdayEffChart" aria-describedby="prodWeekdayHighlightHint" class="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-6 gap-y-3"></div>
               <div class="mt-3 text-xs text-slate-500">星期樣本需至少 3 個生產日，才列入「可能固定偏低」判讀。此結果用於找出趨勢，仍需搭配訂單量、人數、換線與稼動時間確認原因。</div>
             </div>
           </div>
@@ -6255,6 +6285,7 @@ function renderPrevProductTable(rows, rangeText){
 
 const WEEKDAY_NAMES = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
 const WEEKDAY_MIN_PRODUCTION_DAYS = 3;
+const highlightedProductWeekdays = new Set();
 
 function addDailyEfficiency(daily, dateKey, value){
   if(!Number.isFinite(value)) return;
@@ -6301,23 +6332,20 @@ function renderWeekdayEfficiencyAnalysis(rows){
   summaryEl.classList.add("text-slate-700","border-slate-200","bg-white");
 
   const daily = new Map();
-  for(const {rec} of rows){
+  const detailWeekdays = new Set();
+  for(const {rec, weekday} of rows){
+    if(weekday !== undefined) detailWeekdays.add(weekday);
     addDailyEfficiency(daily, rec.mmdd, toNumber(rec.eff));
   }
   const {byWeekday, allDaysSum, allDaysCount} = summarizeWeekdayEfficiency(daily);
-
-  if(!allDaysCount){
-    overallEl.textContent = "整體日均：—";
-    summaryEl.textContent = "目前期間沒有可用的人時性資料。";
-    chartEl.innerHTML = "";
-    return;
-  }
-
-  const overall = allDaysSum / allDaysCount;
-  overallEl.textContent = `整體日均：${fmtDec(overall,2)}（${allDaysCount} 個生產日）`;
+  const overall = allDaysCount ? allDaysSum / allDaysCount : null;
+  overallEl.textContent = allDaysCount
+    ? `整體日均：${fmtDec(overall,2)}（${allDaysCount} 個生產日）` : "整體日均：—";
   const eligible = byWeekday.filter(hasEnoughWeekdaySamples);
   const lowest = eligible.slice().sort((a,b)=>a.avg-b.avg)[0];
-  if(!eligible.length){
+  if(!allDaysCount){
+    summaryEl.textContent = "目前期間沒有可用的人時性資料。";
+  }else if(!eligible.length){
     summaryEl.textContent = "各星期的生產天數尚不足 3 天，先累積更多資料再判斷是否固定偏低。";
   }else{
     const deltaPct = overall ? ((lowest.avg - overall) / Math.abs(overall)) * 100 : 0;
@@ -6333,7 +6361,7 @@ function renderWeekdayEfficiencyAnalysis(rows){
   }
 
   const maxAvg = Math.max(0, ...byWeekday.map(wk => Number.isFinite(wk.avg) ? wk.avg : 0));
-  chartEl.innerHTML = byWeekday.map(wk => {
+  chartEl.innerHTML = byWeekday.map((wk, weekday) => {
     const pct = Number.isFinite(wk.avg) && maxAvg > 0 ? Math.max(0, Math.min(100, wk.avg / maxAvg * 100)) : 0;
     const deltaPct = Number.isFinite(wk.avg) && overall ? ((wk.avg - overall) / Math.abs(overall)) * 100 : null;
     const sufficient = hasEnoughWeekdaySamples(wk);
@@ -6341,21 +6369,40 @@ function renderWeekdayEfficiencyAnalysis(rows){
     const fill = below ? "bg-rose-500" : "bg-blue-500";
     const deltaText = deltaPct === null ? "—" : `${deltaPct > 0 ? "+" : ""}${deltaPct.toFixed(1)}%`;
     const deltaClass = below ? "text-rose-700" : "text-slate-500";
-    return `<div class="rounded-xl border border-slate-200 bg-white px-3 py-3">
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-extrabold text-slate-800">${wk.name}</span>
+    const hasDetails = detailWeekdays.has(weekday);
+    const pressed = hasDetails && highlightedProductWeekdays.has(weekday);
+    return `<button type="button" class="weekday-card rounded-xl border border-slate-200 bg-white px-3 py-3 text-left"
+        data-weekday="${weekday}" aria-pressed="${pressed}" aria-controls="prodTableBody"${hasDetails ? "" : " disabled"}>
+      <span class="flex items-center justify-between gap-2">
+        <span class="flex items-center gap-2 font-extrabold text-slate-800">
+          <span class="weekday-color-dot" aria-hidden="true"></span>${wk.name}
+        </span>
         <span class="mono text-xs ${deltaClass}">${deltaText}</span>
-      </div>
-      <div class="mt-2 flex items-baseline justify-between gap-2">
+      </span>
+      <span class="mt-2 flex items-baseline justify-between gap-2">
         <span class="mono text-lg font-black text-slate-900">${Number.isFinite(wk.avg) ? fmtDec(wk.avg,2) : "—"}</span>
         <span class="text-xs text-slate-500">${wk.days} 天${sufficient ? "" : " · 樣本少"}</span>
-      </div>
-      <div class="mt-2 h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label="${wk.name}人時性相對值" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100">
-        <div class="h-full rounded-full ${fill}" style="width:${pct.toFixed(1)}%"></div>
-      </div>
-    </div>`;
+      </span>
+      <span class="mt-2 block h-2 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+        <span class="block h-full rounded-full ${fill}" style="width:${pct.toFixed(1)}%"></span>
+      </span>
+    </button>`;
   }).join("");
 }
+
+$("prodWeekdayEffChart").addEventListener("click", event => {
+  const card = event.target.closest("button[data-weekday]");
+  if(!card || card.disabled) return;
+
+  const weekday = Number(card.dataset.weekday);
+  const pressed = !highlightedProductWeekdays.delete(weekday);
+  if(pressed) highlightedProductWeekdays.add(weekday);
+  card.setAttribute("aria-pressed", String(pressed));
+
+  for(const row of $("prodTableBody").querySelectorAll(`tr[data-weekday="${weekday}"]`)){
+    row.classList.toggle("is-weekday-highlighted", pressed);
+  }
+});
 
 function refreshProductDetails(){
   const lineKey = $("lineSelect").value || "";
@@ -6393,7 +6440,7 @@ function refreshProductDetails(){
 
     const d = dateKeyToDateObj(rec.mmdd);
     const dateStr = d ? dateObjToWeekdayStr(d) : rec.mmdd;
-    rows.push({dateStr, rec});
+    rows.push({dateStr, weekday: d?.getUTCDay(), rec});
   }
   rows.sort((a,b)=>String(a.rec.mmdd).localeCompare(String(b.rec.mmdd)));
   renderWeekdayEfficiencyAnalysis(rows);
@@ -6440,8 +6487,12 @@ function refreshProductDetails(){
 
   const tb = $("prodTableBody");
   tb.innerHTML = "";
-  for(const {dateStr, rec} of rows){
+  for(const {dateStr, weekday, rec} of rows){
     const tr = document.createElement("tr");
+    if(weekday !== undefined){
+      tr.dataset.weekday = String(weekday);
+      tr.classList.toggle("is-weekday-highlighted", highlightedProductWeekdays.has(weekday));
+    }
     const chg = toNumber(rec.changeMin);
     const actualPeople = toNumber(rec.people);
     const plannedPeople = toNumber(rec.peopleStd);
