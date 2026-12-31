@@ -163,9 +163,9 @@
     <div id="timeRangeCard" class="card sticky top-4 z-40 shadow-lg" style="background: rgba(255,255,255,.92); backdrop-filter: blur(10px);">
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
-          <div class="label mb-1">年別（目前內建為 2025／2026）</div>
+          <div class="label mb-1">年別（依檔名自動判讀）</div>
           <select id="yearSelect" class="select"></select>
-          <div class="hint mt-2">若未來擴充到其他年度，再開放此欄位。</div>
+          <div class="hint mt-2">民國年檔名自動轉換為西元年。</div>
         </div>
         <div>
           <div class="label mb-2">範圍</div>
@@ -973,6 +973,19 @@ async function loadJsonManifestIndex(){
 
 function mergeDashboardJson(payload, filename){
   if(!payload || !Array.isArray(payload.recordList)) throw new Error("JSON 缺少 recordList");
+  const fileYear = String(yearFromFilename(filename));
+  // 先檢核所有日期，再合併，避免錯年或空檔被標記成成功載入。
+  if(!Array.isArray(payload.summaries) || !payload.summaries.length) throw new Error("JSON 無人時性資料：" + filename);
+  for(const key of JSON_MAP_KEYS){
+    if(!Array.isArray(payload[key])) throw new Error("JSON 缺少 " + key);
+    for(const pair of payload[key]){
+      const dateKey = String(key === "stoplineDaily" ? pair?.[0] : String(pair?.[0]).split("|")[1]);
+      if(!/^\d{8}$/.test(dateKey) || !dateKey.startsWith(fileYear)) throw new Error("JSON 日期與檔名年度不符：" + filename);
+    }
+  }
+  for(const row of payload.recordList){
+    if(!/^\d{8}$/.test(String(row?.mmdd)) || !String(row.mmdd).startsWith(fileYear)) throw new Error("JSON 明細年度與檔名不符：" + filename);
+  }
   for(const key of JSON_MAP_KEYS){
     const rows = payload[key];
     if(!Array.isArray(rows)) throw new Error("JSON 缺少 " + key);
@@ -2264,13 +2277,10 @@ if(Number.isFinite(ab.cnt) || Number.isFinite(ab.val2) || Number.isFinite(sh.cnt
 
 
 function yearFromFilename(filename){
-  const s = String(filename || "").split("/").pop();
-  const m = s.match(/^(\d{3})\./);
-  if(m){
-    const roc = Number(m[1]);
-    if(roc >= 1 && roc <= 999) return roc + 1911;
-  }
-  return state.year || 2025;
+  // 與近三個月載入共用同一套檔名年月規則，不能依目前篩選年度推測。
+  const period = getReportMonthFromFilename(filename);
+  if(!period) throw new Error("無法由檔名判讀年月：" + filename);
+  return period.year;
 }
 function dateKeyToDateObj(dateKey){
   const m = String(dateKey).match(/^(\d{4})(\d{4})$/);
@@ -2282,9 +2292,11 @@ function dateKeyToDateStr(dateKey){
   return d ? dateObjToStr(d) : "";
 }
 async function parseWorkbookArrayBuffer(buf, filename){
-  const wb = XLSX.read(buf, {type:"array"});
-  state.loadedFiles.push(filename);
   const fileYear = yearFromFilename(filename);
+  if(!buf || buf.byteLength < 4) throw new Error("Excel 原始檔為空或不完整：" + filename);
+  const wb = XLSX.read(buf, {type:"array"});
+  const recognized = wb.SheetNames.some(name => /晉欣\s*(?:18|4)度C\s*\d{4}/.test(String(name)));
+  if(!recognized) throw new Error("Excel 沒有可辨識的人時性工作表：" + filename);
 
   for(const sname of wb.SheetNames){
     const mmdd = parseMmdd(sname);
@@ -2297,7 +2309,8 @@ async function parseWorkbookArrayBuffer(buf, filename){
     const t4  = String(sname).match(/晉欣\s*4度C\s*(\d{4})/);
     if(t18) parseTempSheet(wb, sname, "18", `${fileYear}${t18[1]}`);
     if(t4)  parseTempSheet(wb, sname, "4",  `${fileYear}${t4[1]}`);
-    }
+  }
+  state.loadedFiles.push(filename);
 }
 
 
@@ -2691,19 +2704,22 @@ async function preload(){
 async function handleFiles(files){
   if(!files || !files.length) return;
   setDataChip("warn", "解析中…");
+  const failed = [];
   for(const file of Array.from(files)){
-    const buf = await file.arrayBuffer();
-    if((file.name && (DEV_CONFIRM_HINT_RE.test(file.name) || file.name === DEV_CONFIRM_FILENAME))){
-      continue;
-    }else{
+    if(isAuxiliaryWorkbookName(file.name)) continue;
+    try{
+      const buf = await file.arrayBuffer();
       await parseWorkbookArrayBuffer(buf, file.name);
+    }catch(e){
+      failed.push(file.name);
+      console.warn("手動載入失敗：" + file.name, e);
     }
   }
   rebuildAvailableMmdd();
   refreshSelectors();
   refreshAll();
   markChartsDirty();
-  setDataChip("ok", `已合併載入｜檔案數 ${state.loadedFiles.length}｜日數 ${state.availableMmdd.size}`);
+  setDataChip(failed.length ? "warn" : "ok", `已合併載入｜檔案數 ${state.loadedFiles.length}｜日數 ${state.availableMmdd.size}` + (failed.length ? `｜載入失敗：${failed.join("、")}` : ""));
 }
 
 /* =========================
